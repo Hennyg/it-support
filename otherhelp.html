@@ -221,7 +221,10 @@
 <!-- Popup: Outlook signatur -->
 <div class="popup-overlay" id="sigOverlay">
   <div class="popup-box sig-box">
-    <h3 class="popup-title">✉️ Outlook signatur</h3>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+      <h3 class="popup-title">✉️ Outlook signatur</h3>
+      <button class="btn-close sig-small" onclick="copySigLink(this)" title="Kopiér et direkte link, der åbner Outlook signatur">🔗 Kopiér link</button>
+    </div>
     <p class="popup-desc">Stamdata hentes fra Entra ID. Ret stamdata eller teksten direkte i signaturerne, vælg billede og gem.</p>
     <p class="sig-info" id="sigUserInfo"></p>
 
@@ -766,16 +769,20 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 
-/* Direkte links: otherhelp.html#outlook-signatur eller otherhelp.html?vis=outlook-signatur
-   otherhelp.html#signatur-skabelon åbner redigering af skabelonen (kun admin/redaktør) */
+/* Direkte links: otherhelp.html#outlook-signatur eller otherhelp.html?vis=outlook-signatur */
 const DIRECT_LINKS = {
-  "outlook-signatur": () => openSigPopup(),
-  "signatur-skabelon": async () => {
-    await openSigPopup();
-    if (sigCanManageImages()) openSigTemplate();
-    else setSigResult("Du har ikke adgang til at redigere skabelonen.", "err");
-  }
+  "outlook-signatur": () => openSigPopup()
 };
+
+/* Kopiér det direkte link til Outlook signatur-popuppen */
+async function copySigLink(btn) {
+  const url = location.origin + location.pathname + "#outlook-signatur";
+  try { await navigator.clipboard.writeText(url); }
+  catch { window.prompt("Kopiér linket:", url); return; }
+  const old = btn.textContent;
+  btn.textContent = "✓ Link kopieret";
+  setTimeout(() => { btn.textContent = old; }, 2000);
+}
 
 function openFromLink() {
   const key = (location.hash.replace(/^#/, "") || new URLSearchParams(location.search).get("vis") || "").toLowerCase();
