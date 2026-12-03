@@ -1035,18 +1035,29 @@ async function applyFnKey() {
   const script = String.raw`
 try {
 $ErrorActionPreference='Stop'
-$set=Invoke-CimMethod -Namespace root/wmi -ClassName Lenovo_SetBiosSetting -MethodName SetBiosSetting -Arguments @{ parameter='${fnKeyTarget.name},${fnKeyTarget.value}' }
-if($set.return -ne 'Success'){ Write-Output ('ERROR: SetBiosSetting '+$set.return); return }
-# Nyere ThinkPads kræver en (tom) parameter ved gem, ældre accepterer ingen
-$r2=''
-try { $r2=(Invoke-CimMethod -Namespace root/wmi -ClassName Lenovo_SaveBiosSettings -MethodName SaveBiosSettings -Arguments @{ parameter='' }).return } catch { $r2=$_.Exception.Message }
-if($r2 -ne 'Success'){
-  try { $r2=(Get-WmiObject -Namespace root\wmi -Class Lenovo_SaveBiosSettings).SaveBiosSettings().return } catch { $r2=$_.Exception.Message }
+$n='${fnKeyTarget.name}'
+# Gyldige værdier for indstillingen (fx "Disable,Enable")
+$sel=''
+try {
+  $gs=Get-WmiObject -Namespace root\wmi -Class Lenovo_GetBiosSelections
+  $sel=[string]$gs.GetBiosSelections($n).Selections
+} catch {}
+$val='${fnKeyTarget.value}'
+if($sel){
+  $hit=@($sel -split ',' | Where-Object { $_ -match '^enabled?$' })[0]
+  if($hit){ $val=$hit }
 }
-if($r2 -ne 'Success'){ Write-Output ('ERROR: SaveBiosSettings '+$r2); return }
+# BIOS-adgangskoder (bit 0 = power-on, bit 1 = supervisor, bit 2 = system management)
+$pw=''
+try { $pw=[string](Get-WmiObject -Namespace root\wmi -Class Lenovo_BiosPasswordSettings).PasswordState } catch {}
+$r=(Get-WmiObject -Namespace root\wmi -Class Lenovo_SetBiosSetting).SetBiosSetting("$n,$val").return
+$diag="valg=[$sel] værdi=$val set=$r pw=$pw"
+if($r -ne 'Success'){ Write-Output ("ERROR: SetBiosSetting $r | $diag"); return }
+$r2=(Get-WmiObject -Namespace root\wmi -Class Lenovo_SaveBiosSettings).SaveBiosSettings().return
+if($r2 -ne 'Success'){ Write-Output ("ERROR: SaveBiosSettings $r2 | $diag"); return }
 $now=''
 foreach($b in (Get-WmiObject -Namespace root\wmi -Class Lenovo_BiosSetting)){
-  if($b.CurrentSetting -like '${fnKeyTarget.name},*'){ $now=(($b.CurrentSetting -split ';')[0] -split ',',2)[1] }
+  if($b.CurrentSetting -like "$n,*"){ $now=(($b.CurrentSetting -split ';')[0] -split ',',2)[1] }
 }
 Write-Output ('OK|'+$now)
 } catch { Write-Output ('ERROR: '+$_.Exception.Message) }
