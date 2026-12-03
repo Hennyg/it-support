@@ -120,6 +120,16 @@
     .sig-preview { border: 1px solid #e5e7eb; border-radius: 10px; padding: 12px 14px; background: #fff; overflow-x: auto; }
     .sig-preview img { max-width: 100%; height: auto; }
     .sig-check { display: flex; align-items: center; gap: 8px; font-size: .85rem; margin: 4px 0 6px; }
+    .sig-hint { font-weight: 400; color: #6b7280; }
+    .sig-diff { display: none; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+                background: #fff7ed; border: 1px solid #fdba74; border-left: 4px solid #ea580c; border-radius: 10px;
+                padding: 10px 14px; margin: 0 0 12px; font-size: .86rem; color: #7c2d12; }
+    .sig-diff.show { display: flex; }
+    .sig-diff b { color: #7c2d12; }
+    .btn-reset-tpl { padding: 8px 14px; background: #ea580c; color: #fff; border: 0; border-radius: 10px; font-size: .86rem; font-weight: 700; cursor: pointer; }
+    .btn-reset-tpl:hover { background: #c2410c; }
+    .sig-img-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
+    .sig-img-head .sig-tile-title { margin: 0; }
     @media (max-width: 760px) { .sig-grid, .sig-cols { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -226,6 +236,10 @@
     <!-- Signaturer pr. konto -->
     <div class="sig-tile">
       <h4 class="sig-tile-title">Signaturer</h4>
+      <div class="sig-diff" id="sigDiff">
+        <span id="sigDiffText">Dine signaturer afviger fra firmaets skabelon.</span>
+        <button class="btn-reset-tpl" onclick="sigResetAll()">↻ Nulstil til skabelon</button>
+      </div>
       <div class="sig-cols">
         <div class="sig-col">
           <div class="sig-col-head">
@@ -233,9 +247,8 @@
             <span class="sig-acc-status" id="sigAcc_local"></span>
           </div>
           <label>Mailkonto<input id="sigMail_local" oninput="sigFillTemplates('local')"></label>
-          <label>Ny mail<textarea id="sigNew_local" rows="7" oninput="renderSigPreview()"></textarea></label>
-          <label>Svar<textarea id="sigReply_local" rows="3" oninput="renderSigPreview()"></textarea></label>
-          <button class="btn-close sig-small" style="align-self:flex-start;" onclick="sigFillTemplates('local')">↻ Nulstil til skabelon</button>
+          <label><span>Ny mail <span class="sig-hint">– Når du sender en ny mail bruges denne signatur</span></span><textarea id="sigNew_local" rows="7" oninput="renderSigPreview(); sigCheckDiff()"></textarea></label>
+          <label><span>Svar <span class="sig-hint">– Når det ikke er dig som sender første mail i en samtale</span></span><textarea id="sigReply_local" rows="3" oninput="renderSigPreview(); sigCheckDiff()"></textarea></label>
           <label>Forhåndsvisning — Ny mail</label>
           <div class="sig-preview" id="sigPrev_local"></div>
         </div>
@@ -245,9 +258,8 @@
             <span class="sig-acc-status" id="sigAcc_lely"></span>
           </div>
           <label>Mailkonto<input id="sigMail_lely" oninput="sigFillTemplates('lely')"></label>
-          <label>Ny mail<textarea id="sigNew_lely" rows="7" oninput="renderSigPreview()"></textarea></label>
-          <label>Svar<textarea id="sigReply_lely" rows="3" oninput="renderSigPreview()"></textarea></label>
-          <button class="btn-close sig-small" style="align-self:flex-start;" onclick="sigFillTemplates('lely')">↻ Nulstil til skabelon</button>
+          <label><span>Ny mail <span class="sig-hint">– Når du sender en ny mail bruges denne signatur</span></span><textarea id="sigNew_lely" rows="7" oninput="renderSigPreview(); sigCheckDiff()"></textarea></label>
+          <label><span>Svar <span class="sig-hint">– Når det ikke er dig som sender første mail i en samtale</span></span><textarea id="sigReply_lely" rows="3" oninput="renderSigPreview(); sigCheckDiff()"></textarea></label>
           <label>Forhåndsvisning — Ny mail</label>
           <div class="sig-preview" id="sigPrev_lely"></div>
         </div>
@@ -256,7 +268,10 @@
 
     <!-- Billede -->
     <div class="sig-tile">
-      <h4 class="sig-tile-title">Billede under "Ny mail"</h4>
+      <div class="sig-img-head">
+        <h4 class="sig-tile-title">Billede under "Ny mail"</h4>
+        <button class="btn-close sig-small" id="sigImgFolderBtn" style="display:none;" onclick="openSigImgFolder()" title="Åbn mappen med signaturbilleder, så du kan uploade nye">📂 Åbn billedmappe</button>
+      </div>
       <div class="sig-img-grid" id="sigImgGrid"><div class="loading"><span class="spinner"></span> Henter billeder...</div></div>
     </div>
 
@@ -707,7 +722,8 @@ function stopProgress(wrapId, timerId) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  ITAuth.requireAuth(({ user }) => {
+  ITAuth.requireAuth(({ user, roles }) => {
+    window.__itRoles = roles || [];
     document.getElementById("appContent").style.setProperty("display", "block", "important");
     openFromLink();
   });
@@ -2506,6 +2522,67 @@ const SIG_COLS = {
 
 let sigState = { images: [], selectedImg: "", imgSize: null, existing: [], accounts: [], entra: null, agentOk: false };
 
+/* Mappen med signaturbilleder. Billederne ligger i repo'et under images/outlooksignatur –
+   GitHubs upload-side lægger nye filer direkte i mappen, og deploy-workflowet
+   bygger index.json, så de dukker op her. Ret OWNER til jeres GitHub-konto. */
+const SIG_IMG_FOLDER_URL = "https://github.com/OWNER/it-support/upload/main/images/outlooksignatur";
+const SIG_IMG_ROLES      = ["portal_admin", "portal_hp_nyheder_redaktør"];
+
+function openSigImgFolder() {
+  window.open(SIG_IMG_FOLDER_URL, "_blank", "noopener");
+}
+
+function sigCanManageImages() {
+  const roles = (window.__itRoles || []).map(r => String(r).toLowerCase());
+  return roles.some(r => SIG_IMG_ROLES.includes(r));
+}
+
+/* ---- Sammenligning med skabelonen ---- */
+const sigNorm = t => sigCleanTxt(t).replace(/[ \t]+/g, " ").toLowerCase();
+
+/* Afviger signaturerne fra skabelonen? Mailadressen i "Ny mail" må både være med og ude. */
+function sigDiffers() {
+  const f = sigStam();
+  const reasons = [];
+  Object.keys(SIG_COLS).forEach(col => {
+    const mail = sigColMail(col);
+    if (!mail) return;
+    const newTxt = sigNorm(sigEl("sigNew_" + col).value);
+    const okNew = [true, false].some(inc => {
+      sigEl("sigIncludeMail").checked = inc;
+      return newTxt === sigNorm(sigTplNew(mail));
+    });
+    sigEl("sigIncludeMail").checked = f.includeMail;
+    if (!okNew) reasons.push(`"Ny mail" (${SIG_COLS[col].domain})`);
+    if (sigNorm(sigEl("sigReply_" + col).value) !== sigNorm(sigTplReply())) reasons.push(`"Svar" (${SIG_COLS[col].domain})`);
+  });
+  return reasons;
+}
+
+function sigCheckDiff() {
+  const box = sigEl("sigDiff");
+  const missing = sigState.agentOk && Object.keys(SIG_COLS).some(col => {
+    const m = sigColMail(col);
+    return m && !sigState.existing.some(s => s.name.toLowerCase() === sigNewName(m).toLowerCase());
+  });
+  const reasons = sigDiffers();
+  if (reasons.length) {
+    sigEl("sigDiffText").innerHTML = `<b>Din signatur afviger fra firmaets skabelon</b> – ${escHtml(reasons.join(", "))}.`;
+    box.classList.add("show");
+  } else if (missing) {
+    sigEl("sigDiffText").innerHTML = "<b>Du har ikke firmaets signatur i Outlook endnu.</b> Den er udfyldt herunder – tryk Gem i Outlook.";
+    box.classList.add("show");
+  } else {
+    box.classList.remove("show");
+  }
+}
+
+/* Alle fire signaturer laves forfra ud fra skabelonen og stamdata fra Entra ID */
+function sigResetAll() {
+  sigLoadEntraIntoStam();
+  sigFillTemplates();
+}
+
 function sigEl(id) { return document.getElementById(id); }
 function sigNewName(mail)   { return `Ny mail (${mail})`; }
 function sigReplyName(mail) { return `Svar (${mail})`; }
@@ -2646,6 +2723,7 @@ function sigFillTemplates(onlyCol) {
   });
   sigUpdateAccStatus();
   renderSigPreview();
+  sigCheckDiff();
 }
 
 /* Udfyld fra eksisterende "Ny mail (...)"/"Svar (...)" hvis de findes, ellers skabelon */
@@ -2666,6 +2744,7 @@ function sigFillFromExisting() {
   });
   sigUpdateAccStatus();
   renderSigPreview();
+  sigCheckDiff();
 }
 
 function sigCleanTxt(t) {
@@ -2812,6 +2891,8 @@ async function openSigPopup() {
   setSigResult("", "");
   sigEl("sigSaveBtn").disabled = true;
   sigEl("sigUserInfo").textContent = "";
+  sigEl("sigDiff").classList.remove("show");
+  sigEl("sigImgFolderBtn").style.display = sigCanManageImages() ? "" : "none";
   const prog = sigProgress("Henter oplysninger...");
   try {
     await Promise.all([loadSigEntra(), loadSigExisting(), loadSigImages()]);
@@ -2944,6 +3025,7 @@ Write-Output ('OK|'+($hits -join ','))
     setSigResult(msg + " Genstart Outlook.", "ok");
     await loadSigExisting();
     sigUpdateAccStatus();
+    sigCheckDiff();
   } catch (err) {
     console.error("Outlook signatur – gem fejl:", err);
     setSigResult(err instanceof TypeError ? "Kunne ikke forbinde til IT Support Agent." : "Fejl: " + err.message, "err");
