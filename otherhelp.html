@@ -2931,11 +2931,12 @@ function sigTextToHtml(text, imgSrc) {
   return out;
 }
 
-function sigWrapHtm(body) {
+function sigWrapHtm(body, imgName) {
   return `<html>
 <head>
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-<meta name="Generator" content="IT Support - Lely Center Herrup">
+<meta name="Generator" content="IT Support - Lely Center Herrup">${imgName ? `
+<meta name="ITSupport-Image" content="${escHtml(imgName)}">` : ""}
 </head>
 <body lang="DA">
 ${body}
@@ -3027,7 +3028,14 @@ if(Test-Path $sigDir){
     $t=Join-Path $sigDir ($n+'.txt')
     $txt=''
     if(Test-Path $t){ $txt=[string](Get-Content $t -Raw) }
-    $list+=[pscustomobject]@{ name=$n; txt=$txt }
+    $imgName=''; $iw=0; $ih=0
+    try {
+      $h=[IO.File]::ReadAllText($f.FullName)
+      if($h -match '<meta name="ITSupport-Image" content="([^"]*)"'){ $imgName=[Net.WebUtility]::HtmlDecode($matches[1]) }
+    } catch {}
+    $im=Get-ChildItem (Join-Path $sigDir ($n+'_files')) -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(png|jpe?g|gif)$' } | Select-Object -First 1
+    if($im){ try { Add-Type -AssemblyName System.Drawing; $b=[System.Drawing.Image]::FromFile($im.FullName); $iw=$b.Width; $ih=$b.Height; $b.Dispose() } catch {} }
+    $list+=[pscustomobject]@{ name=$n; txt=$txt; img=$imgName; w=$iw; h=$ih }
   }
 }
 $acc=@(Get-MailAccounts | ForEach-Object { $_.account } | Where-Object { $_ -like '*@*' } | Select-Object -Unique)
@@ -3056,6 +3064,30 @@ Write-Output ('JSON:'+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($
   }
 }
 
+/* Vælg det billede, brugerens nuværende "Ny mail" bruger: navnet gemt i signaturen,
+   ellers (ældre signaturer) det billede, hvis skalerede størrelse passer. */
+async function sigPickExistingImage() {
+  const ex = Object.keys(SIG_COLS).map(col => sigColMail(col))
+    .map(m => m && sigState.existing.find(s => s.name.toLowerCase() === sigNewName(m).toLowerCase()))
+    .find(Boolean);
+  if (!ex) return;
+  if (ex.img && sigState.images.includes(ex.img)) { await selectSigImage(ex.img); return; }
+  const w = Number(ex.w) || 0, h = Number(ex.h) || 0;
+  if (!w || !h) return;
+  const sizes = await Promise.all(sigState.images.map(n => new Promise(res => {
+    const im = new Image();
+    im.onload = () => {
+      let iw = im.naturalWidth, ih = im.naturalHeight;
+      if (iw > SIG_MAX_IMG_W) { ih = Math.round(ih * SIG_MAX_IMG_W / iw); iw = SIG_MAX_IMG_W; }
+      res({ n, iw, ih });
+    };
+    im.onerror = () => res(null);
+    im.src = sigImgUrl(n);
+  })));
+  const hit = sizes.find(x => x && Math.abs(x.iw - w) <= 1 && Math.abs(x.ih - h) <= 1);
+  if (hit && hit.n !== sigState.selectedImg) await selectSigImage(hit.n);
+}
+
 async function openSigPopup() {
   sigEl("sigOverlay").classList.add("open");
   setSigResult("", "");
@@ -3073,6 +3105,7 @@ async function openSigPopup() {
   sigLoadEntraIntoStam();
   Object.keys(SIG_COLS).forEach(col => { sigEl("sigMail_" + col).value = sigDefaultMail(col); });
   sigFillFromExisting();
+  await sigPickExistingImage();
   sigEl("sigSaveBtn").disabled = !sigState.agentOk;
 }
 
@@ -3128,7 +3161,7 @@ async function saveSig() {
     cols.forEach(c => {
       const newName = sigNewName(c.mail), replyName = sigReplyName(c.mail);
       const imgRel = imgName ? encodeURI(newName) + "_files/image001" + ext : "";
-      payload.sigs.push({ name: newName,   image: !!imgName, htm: utf8ToB64(sigWrapHtm(sigTextToHtml(c.newText, imgRel))), txt: txtB64(c.newText) });
+      payload.sigs.push({ name: newName,   image: !!imgName, htm: utf8ToB64(sigWrapHtm(sigTextToHtml(c.newText, imgRel), imgName)), txt: txtB64(c.newText) });
       payload.sigs.push({ name: replyName, image: false,     htm: utf8ToB64(sigWrapHtm(sigTextToHtml(c.replyText, ""))),   txt: txtB64(c.replyText) });
       payload.accounts.push({ mail: c.mail, newSig: newName, replySig: mode === "newOnly" ? newName : replyName });
     });
