@@ -766,9 +766,15 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 
-/* Direkte links: otherhelp.html#outlook-signatur eller otherhelp.html?vis=outlook-signatur */
+/* Direkte links: otherhelp.html#outlook-signatur eller otherhelp.html?vis=outlook-signatur
+   otherhelp.html#signatur-skabelon åbner redigering af skabelonen (kun admin/redaktør) */
 const DIRECT_LINKS = {
-  "outlook-signatur": () => openSigPopup()
+  "outlook-signatur": () => openSigPopup(),
+  "signatur-skabelon": async () => {
+    await openSigPopup();
+    if (sigCanManageImages()) openSigTemplate();
+    else setSigResult("Du har ikke adgang til at redigere skabelonen.", "err");
+  }
 };
 
 function openFromLink() {
