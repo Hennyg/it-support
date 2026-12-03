@@ -1035,22 +1035,33 @@ async function applyFnKey() {
   const script = String.raw`
 try {
 $ErrorActionPreference='Stop'
-$r=(Get-WmiObject -Namespace root\wmi -Class Lenovo_SetBiosSetting).SetBiosSetting('${fnKeyTarget.name},${fnKeyTarget.value}').return
-if($r -ne 'Success'){ Write-Output ('ERROR: SetBiosSetting '+$r); return }
-$r2=(Get-WmiObject -Namespace root\wmi -Class Lenovo_SaveBiosSettings).SaveBiosSettings().return
+$set=Invoke-CimMethod -Namespace root/wmi -ClassName Lenovo_SetBiosSetting -MethodName SetBiosSetting -Arguments @{ parameter='${fnKeyTarget.name},${fnKeyTarget.value}' }
+if($set.return -ne 'Success'){ Write-Output ('ERROR: SetBiosSetting '+$set.return); return }
+# Nyere ThinkPads kræver en (tom) parameter ved gem, ældre accepterer ingen
+$r2=''
+try { $r2=(Invoke-CimMethod -Namespace root/wmi -ClassName Lenovo_SaveBiosSettings -MethodName SaveBiosSettings -Arguments @{ parameter='' }).return } catch { $r2=$_.Exception.Message }
+if($r2 -ne 'Success'){
+  try { $r2=(Get-WmiObject -Namespace root\wmi -Class Lenovo_SaveBiosSettings).SaveBiosSettings().return } catch { $r2=$_.Exception.Message }
+}
 if($r2 -ne 'Success'){ Write-Output ('ERROR: SaveBiosSettings '+$r2); return }
-Write-Output 'OK'
+$now=''
+foreach($b in (Get-WmiObject -Namespace root\wmi -Class Lenovo_BiosSetting)){
+  if($b.CurrentSetting -like '${fnKeyTarget.name},*'){ $now=(($b.CurrentSetting -split ';')[0] -split ',',2)[1] }
+}
+Write-Output ('OK|'+$now)
 } catch { Write-Output ('ERROR: '+$_.Exception.Message) }
 `.trim();
   try {
     const data = await runPsKbd(script);
     const output = (data.output || "").trim();
-    if (output !== "OK") {
+    if (!output.startsWith("OK")) {
       const msg = /access denied/i.test(output)
         ? "BIOS er beskyttet med adgangskode – kontakt IT."
         : (output || data.error || "Ukendt fejl");
       throw new Error(msg);
     }
+    fnResult("✓ F1–F12 er sat som standard. Genstart computeren, så det slår igennem.", "ok");
+    await checkFnKey();
     fnResult("✓ F1–F12 er sat som standard. Genstart computeren, så det slår igennem.", "ok");
     try { if (window.ITTrack) window.ITTrack("F1-F12 som standard: sat", `${fnKeyTarget.name}=${fnKeyTarget.value}`); } catch {}
     fnKeyTarget = null;
