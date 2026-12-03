@@ -270,7 +270,10 @@
     <div class="sig-tile">
       <div class="sig-img-head">
         <h4 class="sig-tile-title">Billede under "Ny mail"</h4>
-        <button class="btn-close sig-small" id="sigImgFolderBtn" style="display:none;" onclick="openSigImgFolder()" title="Åbn mappen med signaturbilleder, så du kan uploade nye">📂 Åbn billedmappe</button>
+        <span id="sigAdminBtns" style="display:none;gap:6px;">
+          <button class="btn-close sig-small" onclick="openSigTemplate()" title="Åbn tekstskabelonen i SharePoint">📄 Rediger skabelon</button>
+          <button class="btn-close sig-small" onclick="openSigImgFolder()" title="Åbn SharePoint-mappen med signaturbilleder, så du kan uploade nye">📂 Åbn billedmappe</button>
+        </span>
       </div>
       <div class="sig-img-grid" id="sigImgGrid"><div class="loading"><span class="spinner"></span> Henter billeder...</div></div>
     </div>
@@ -2509,7 +2512,8 @@ Write-Output 'OK'
 }
 
 /* ---------- Outlook signatur ---------- */
-const SIG_IMG_DIR      = "/images/outlooksignatur/";
+const SIG_FILES_API    = "/api/getSignatureFiles";   // billeder + skabelon fra SharePoint
+const SIG_IMG_FALLBACK = "/images/outlooksignatur/";  // bruges kun, hvis SharePoint ikke kan læses
 const SIG_DEFAULT_IMG  = "outlookstandardsignaturbillede.png";
 const SIG_DEFAULT_TEL  = "+45 30 50 61 80";
 const SIG_WEB_TEXT     = "www.lely.com/dk/centers/herrup/";
@@ -2520,16 +2524,22 @@ const SIG_COLS = {
   lely:  { domain: "lelycenter.com" }
 };
 
-let sigState = { images: [], selectedImg: "", imgSize: null, existing: [], accounts: [], entra: null, agentOk: false };
+let sigState = { images: [], selectedImg: "", imgSize: null, existing: [], accounts: [], entra: null, agentOk: false,
+                 template: null, folderUrl: "", templateUrl: "", imgFromSpo: true };
 
-/* Mappen med signaturbilleder. Billederne ligger i repo'et under images/outlooksignatur –
-   GitHubs upload-side lægger nye filer direkte i mappen, og deploy-workflowet
-   bygger index.json, så de dukker op her. Ret OWNER til jeres GitHub-konto. */
-const SIG_IMG_FOLDER_URL = "https://github.com/OWNER/it-support/upload/main/images/outlooksignatur";
-const SIG_IMG_ROLES      = ["portal_admin", "portal_hp_nyheder_redaktør"];
+function sigImgUrl(name) {
+  return sigState.imgFromSpo ? `${SIG_FILES_API}?img=${encodeURIComponent(name)}` : SIG_IMG_FALLBACK + encodeURIComponent(name);
+}
+
+/* Billeder og skabelon ligger i en SharePoint-mappe (app settings DELING_SPO_DRIVE_ID + DELING_SPO_OUTLOOKSIGNATURE_PATH).
+   Disse roller ser knapperne, der åbner mappen og skabelonfilen. */
+const SIG_IMG_ROLES = ["portal_admin", "portal_hp_nyheder_redaktør"];
 
 function openSigImgFolder() {
-  window.open(SIG_IMG_FOLDER_URL, "_blank", "noopener");
+  if (sigState.folderUrl) window.open(sigState.folderUrl, "_blank", "noopener");
+}
+function openSigTemplate() {
+  window.open(sigState.templateUrl || sigState.folderUrl, "_blank", "noopener");
 }
 
 function sigCanManageImages() {
@@ -2690,29 +2700,73 @@ function sigUpdateAccStatus() {
   });
 }
 
-/* ---- Skabeloner ---- */
+/* ---- Skabeloner ----
+   Teksten kommer fra skabelonfilen i SharePoint-mappen (signatur-skabelon.txt):
+     [Ny mail]  ... linjer ...
+     [Svar]     ... linjer ...
+   Pladsholdere: {fornavn} {efternavn} {navn} {afdeling} {navnlinje} {tel} {mob}
+   {telefonlinje} {mail}. Linjer med # er kommentarer. Bliver en pladsholder tom,
+   fjernes overflødige "|", og en linje der så er tom, udelades. */
+const SIG_TEMPLATE_DEFAULT = `[Ny mail]
+Venlig hilsen,
+
+{navnlinje}
+${SIG_ADDRESS_LINE}
+{telefonlinje}
+{mail}   |  ${SIG_WEB_TEXT}
+
+[Svar]
+Venlig hilsen,
+{navnlinje}`;
+
+function sigParseTemplate(text) {
+  const out = { nyMail: [], svar: [] };
+  let cur = null;
+  String(text).replace(/^\uFEFF/, "").replace(/\r/g, "").split("\n").forEach(line => {
+    const h = line.trim().toLowerCase();
+    if (h === "[ny mail]") { cur = "nyMail"; return; }
+    if (h === "[svar]") { cur = "svar"; return; }
+    if (/^\s*#/.test(line) || !cur) return;
+    out[cur].push(line.replace(/\s+$/, ""));
+  });
+  const trim = a => { while (a.length && !a[0].trim()) a.shift(); while (a.length && !a[a.length - 1].trim()) a.pop(); return a.join("\n"); };
+  const r = { nyMail: trim(out.nyMail), svar: trim(out.svar) };
+  return r.nyMail || r.svar ? r : null;
+}
+
+function sigTemplate() {
+  const t = sigState.template || {};
+  const d = sigParseTemplate(SIG_TEMPLATE_DEFAULT);
+  return { nyMail: t.nyMail || d.nyMail, svar: t.svar || d.svar };
+}
+
+function sigApplyTemplate(tpl, mail) {
+  const f = sigStam();
+  const v = {
+    fornavn: f.first, efternavn: f.last,
+    navn: [f.first, f.last].filter(Boolean).join(" "),
+    afdeling: f.dept,
+    navnlinje: sigNameLine(),
+    tel: f.tel, mob: f.mob,
+    telefonlinje: [f.tel ? "Tel: " + f.tel : "", f.mob ? "Mob: " + f.mob : ""].filter(Boolean).join("  |  "),
+    mail: f.includeMail ? (mail || "") : ""
+  };
+  return tpl.split("\n").map(line => {
+    if (!/\{[a-zæøå]+\}/i.test(line)) return line;
+    let l = line.replace(/\{([a-zæøå]+)\}/gi, (m, k) => (k.toLowerCase() in v ? v[k.toLowerCase()] : m));
+    l = l.replace(/^[\s|]*\|\s*/, "").replace(/\s*\|[\s|]*$/, "").replace(/\|(\s*\|)+/g, "|").replace(/\s+$/, "");
+    return l.trim() ? l : null;
+  }).filter(l => l !== null).join("\n");
+}
+
 function sigNameLine() {
   const f = sigStam();
   const name = [f.first, f.last].filter(Boolean).join(" ");
   return name + (f.dept ? " | " + f.dept : "");
 }
 
-function sigTplNew(mail) {
-  const f = sigStam();
-  const phone = [f.tel ? "Tel: " + f.tel : "", f.mob ? "Mob: " + f.mob : ""].filter(Boolean).join("  |  ");
-  return [
-    "Venlig hilsen,",
-    "",
-    sigNameLine(),
-    SIG_ADDRESS_LINE,
-    phone,
-    [f.includeMail ? mail : "", SIG_WEB_TEXT].filter(Boolean).join("   |  ")
-  ].join("\n");
-}
-
-function sigTplReply() {
-  return ["Venlig hilsen,", sigNameLine()].join("\n");
-}
+function sigTplNew(mail) { return sigApplyTemplate(sigTemplate().nyMail, mail); }
+function sigTplReply()    { return sigApplyTemplate(sigTemplate().svar, ""); }
 
 /* Udfyld tekstboksene ud fra skabelonen (én kolonne eller begge) */
 function sigFillTemplates(onlyCol) {
@@ -2786,7 +2840,7 @@ ${body}
 }
 
 function renderSigPreview() {
-  const img = sigState.selectedImg ? SIG_IMG_DIR + encodeURIComponent(sigState.selectedImg) : "";
+  const img = sigState.selectedImg ? sigImgUrl(sigState.selectedImg) : "";
   Object.keys(SIG_COLS).forEach(col => {
     sigEl("sigPrev_" + col).innerHTML = sigTextToHtml(sigEl("sigNew_" + col).value, img);
   });
@@ -2796,10 +2850,21 @@ function renderSigPreview() {
 async function loadSigImages() {
   let list = [];
   try {
-    const r = await fetch(SIG_IMG_DIR + "index.json", { cache: "no-store" });
-    if (r.ok) list = await r.json();
-  } catch {}
-  if (!Array.isArray(list) || !list.length) list = [SIG_DEFAULT_IMG];
+    const r = await fetch(SIG_FILES_API, { cache: "no-store" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+    list = Array.isArray(d.images) ? d.images : [];
+    sigState.template    = d.template ? sigParseTemplate(d.template) : null;
+    sigState.folderUrl   = d.folderUrl || "";
+    sigState.templateUrl = d.templateUrl || "";
+    sigState.imgFromSpo  = true;
+    if (!d.template) console.warn(`Outlook signatur – ${d.templateName || "skabelonfil"} findes ikke i mappen, indbygget skabelon bruges`);
+  } catch (err) {
+    console.error("Outlook signatur – SharePoint fejl:", err);
+    sigState.template = null;
+    sigState.imgFromSpo = false;
+  }
+  if (!list.length) { list = [SIG_DEFAULT_IMG]; sigState.imgFromSpo = false; }
   sigState.images = list;
   if (!list.includes(sigState.selectedImg)) {
     sigState.selectedImg = list.includes(SIG_DEFAULT_IMG) ? SIG_DEFAULT_IMG : list[0];
@@ -2812,7 +2877,7 @@ function renderSigImages() {
   const only = sigState.images.length === 1;
   sigEl("sigImgGrid").innerHTML = sigState.images.map(n => `
     <div class="sig-img${n === sigState.selectedImg ? " active" : ""}" onclick="selectSigImage(this.dataset.name)" data-name="${escHtml(n)}">
-      <img src="${SIG_IMG_DIR + encodeURIComponent(n)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{textContent:'⚠ Billedet kunne ikke hentes',style:'font-size:.75rem;color:#b45309;padding:20px 0;'}))">
+      <img src="${sigImgUrl(n)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{textContent:'⚠ Billedet kunne ikke hentes',style:'font-size:.75rem;color:#b45309;padding:20px 0;'}))">
       <span>${escHtml(n)}</span>
       ${only || n === SIG_DEFAULT_IMG ? '<div class="sig-badge">Standard</div>' : ""}
     </div>`).join("");
@@ -2826,7 +2891,7 @@ function selectSigImage(name) {
     const im = new Image();
     im.onload  = () => { sigState.imgSize = { w: im.naturalWidth, h: im.naturalHeight }; renderSigPreview(); resolve(); };
     im.onerror = () => { renderSigPreview(); resolve(); };
-    im.src = SIG_IMG_DIR + encodeURIComponent(name);
+    im.src = sigImgUrl(name);
   });
 }
 
@@ -2892,13 +2957,14 @@ async function openSigPopup() {
   sigEl("sigSaveBtn").disabled = true;
   sigEl("sigUserInfo").textContent = "";
   sigEl("sigDiff").classList.remove("show");
-  sigEl("sigImgFolderBtn").style.display = sigCanManageImages() ? "" : "none";
+  sigEl("sigAdminBtns").style.display = "none";
   const prog = sigProgress("Henter oplysninger...");
   try {
     await Promise.all([loadSigEntra(), loadSigExisting(), loadSigImages()]);
   } finally {
     prog.stop();
   }
+  sigEl("sigAdminBtns").style.display = sigCanManageImages() && sigState.folderUrl ? "inline-flex" : "none";
   sigLoadEntraIntoStam();
   Object.keys(SIG_COLS).forEach(col => { sigEl("sigMail_" + col).value = sigDefaultMail(col); });
   sigFillFromExisting();
@@ -2963,7 +3029,7 @@ async function saveSig() {
     });
 
     prog.set("Overfører billede...");
-    const imgTmp = imgName ? await kbdUploadB64(await sigResizedImageB64(SIG_IMG_DIR + encodeURIComponent(imgName), srcExt), `ITSupport-sig-${id}.img`) : "";
+    const imgTmp = imgName ? await kbdUploadB64(await sigResizedImageB64(sigImgUrl(imgName), srcExt), `ITSupport-sig-${id}.img`) : "";
     prog.set("Overfører signaturer...");
     const dataTmp = await kbdUploadB64(utf8ToB64(JSON.stringify(payload)), `ITSupport-sig-${id}.json`);
 
