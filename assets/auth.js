@@ -61,6 +61,13 @@ window.ITAuth = (function () {
     const isAdmin = roles.includes("portal_admin");
     const user    = principal.userDetails;
 
+    // Logning (sidevisninger + handlinger) til Herrup Portalens statistik
+    if (!window.ITTrack && !document.querySelector('script[src^="/assets/track.js"]')) {
+      const t = document.createElement("script");
+      t.src = "/assets/track.js";
+      document.head.appendChild(t);
+    }
+
     if (typeof callback === "function") {
       callback({ user, roles, isAdmin });
     }

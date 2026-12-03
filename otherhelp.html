@@ -2582,6 +2582,11 @@ function sigImgUrl(name) {
    Disse roller ser knapperne, der åbner mappen og skabelonfilen. */
 const SIG_IMG_ROLES = ["portal_admin", "portal_hp_nyheder_redaktør"];
 
+/* Logning til statistikken (assets/track.js) – må aldrig give fejl */
+function sigTrack(title, details) {
+  try { if (window.ITTrack) window.ITTrack(title, details); } catch {}
+}
+
 function openSigImgFolder() {
   if (sigState.folderUrl) window.open(sigState.folderUrl, "_blank", "noopener");
 }
@@ -2636,6 +2641,7 @@ async function saveTplEditor() {
     sigState.templateRaw = text;
     sigState.template = parsed;
     res.textContent = "✓ Skabelonen er gemt i SharePoint.";
+    sigTrack("Outlook signatur: skabelon gemt", `${text.length} tegn`);
     res.className = "popup-result ok";
     sigCheckDiff();
   } catch (err) {
@@ -3107,6 +3113,11 @@ async function openSigPopup() {
   Object.keys(SIG_COLS).forEach(col => { sigEl("sigMail_" + col).value = sigDefaultMail(col); });
   sigFillFromExisting();
   await sigPickExistingImage();
+  const diffShown = sigEl("sigDiff").classList.contains("show");
+  sigTrack("Outlook signatur: åbnet",
+    !sigState.agentOk ? "agent ikke fundet"
+      : diffShown ? (/endnu/.test(sigEl("sigDiffText").textContent) ? "ingen signatur endnu" : "afviger fra Lely standard")
+      : "matcher Lely standard");
   sigEl("sigSaveBtn").disabled = !sigState.agentOk;
 }
 
@@ -3228,6 +3239,12 @@ Write-Output ('OK|'+($hits -join ','))
         : (mode === "newOnly" ? ' "Ny mail" er sat som standard til både nye mails og svar på begge konti.' : " Sat som standard på begge konti.");
     }
     setSigResult(msg + " Genstart Outlook.", "ok");
+    sigTrack("Outlook signatur: gemt", [
+      "billede=" + (imgName || "intet"),
+      sigDiffers().length ? "tekst=rettet af bruger" : "tekst=Lely standard",
+      "standard=" + mode,
+      "konti=" + cols.map(c => c.mail).join("+")
+    ].join("; "));
     await loadSigExisting();
     sigUpdateAccStatus();
     sigCheckDiff();
