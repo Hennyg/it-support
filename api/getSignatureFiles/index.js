@@ -5,6 +5,8 @@
 //
 //   GET /api/getSignatureFiles              -> { folderUrl, templateUrl, images: [navne], template: "..." | null }
 //   GET /api/getSignatureFiles?img=<navn>   -> selve billedet (proxy, så siden kan læse det)
+//   POST /api/getSignatureFiles  { template } -> gemmer skabelonfilen (kun portal_admin
+//                                               og portal_hp_nyheder_redaktør)
 //
 // App settings (samme SharePoint-drev som de øvrige DELING_SPO_*):
 //   DELING_SPO_DRIVE_ID                drevet (dokumentbiblioteket)
@@ -14,6 +16,14 @@
 const { getGraphToken, graphGet, jsonResponse } = require("../shared/graph");
 
 const IMG_EXT = /\.(png|jpe?g|gif)$/i;
+const EDIT_ROLES = ["portal_admin", "portal_hp_nyheder_redaktør"];
+
+function rolesOf(p) {
+  return [
+    ...(p?.userRoles || []),
+    ...(p?.claims || []).filter(c => /(^|\/)roles?$/i.test(String(c.typ || ""))).map(c => c.val)
+  ].map(r => String(r || "").toLowerCase());
+}
 const CACHE_MS = 2 * 60 * 1000;
 let cache = { at: 0, data: null };
 
@@ -38,6 +48,7 @@ async function readFolder() {
   const files = new Map();
   const images = [];
   let tplItem = null;
+  const folderId = folder.id;
   for (const k of kids) {
     if (!k.file) continue;
     if (IMG_EXT.test(k.name)) { images.push(k.name); files.set(k.name, k.id); }
@@ -61,15 +72,43 @@ async function readFolder() {
 
   cache = {
     at: Date.now(),
-    data: { driveId, files, images, template, folderUrl: folder.webUrl, templateUrl: tplItem?.webUrl || null, templateName }
+    data: { driveId, folderId, files, images, template, folderUrl: folder.webUrl, templateUrl: tplItem?.webUrl || null, templateName }
   };
   return cache.data;
 }
 
 module.exports = async function (context, req) {
-  if (!principal(req)?.userDetails) { context.res = jsonResponse(401, { error: "Ikke logget ind" }); return; }
+  const me = principal(req);
+  if (!me?.userDetails) { context.res = jsonResponse(401, { error: "Ikke logget ind" }); return; }
 
   try {
+    // Gem skabelonen
+    if (req.method === "POST") {
+      if (!rolesOf(me).some(r => EDIT_ROLES.includes(r))) { context.res = jsonResponse(403, { error: "Kræver portal_admin eller portal_hp_nyheder_redaktør" }); return; }
+      const text = String(req.body?.template ?? "").replace(/\r?\n/g, "\r\n");
+      if (!text.trim()) { context.res = jsonResponse(400, { error: "Skabelonen er tom" }); return; }
+      if (text.length > 20000) { context.res = jsonResponse(400, { error: "Skabelonen er for lang" }); return; }
+      cache.at = 0;
+      const d = await readFolder();
+      const token = await getGraphToken();
+      const url = `https://graph.microsoft.com/v1.0/drives/${d.driveId}/items/${d.folderId}:/${encodeURIComponent(d.templateName)}:/content`;
+      const r = await fetch(url, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "text/plain; charset=utf-8" },
+        body: Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(text, "utf8")])   // UTF-8 med BOM, så Notesblok viser æøå
+      });
+      if (!r.ok) {
+        const t = await r.text();
+        throw new Error(r.status === 403
+          ? "Appen har ikke skriveadgang til SharePoint-mappen (kræver Sites.ReadWrite.All)"
+          : `Kunne ikke gemme (${r.status}): ${t.slice(0, 200)}`);
+      }
+      cache.at = 0;
+      context.log(`getSignatureFiles: skabelon gemt af ${me.userDetails}`);
+      context.res = jsonResponse(200, { ok: true });
+      return;
+    }
+
     const d = await readFolder();
     const img = String(req.query?.img || "");
 

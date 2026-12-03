@@ -128,6 +128,15 @@
     .sig-diff b { color: #7c2d12; }
     .btn-reset-tpl { padding: 8px 14px; background: #ea580c; color: #fff; border: 0; border-radius: 10px; font-size: .86rem; font-weight: 700; cursor: pointer; }
     .btn-reset-tpl:hover { background: #c2410c; }
+    .tpl-box { max-width: 1040px; }
+    .tpl-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .tpl-cols textarea { width: 100%; min-height: 420px; box-sizing: border-box; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 10px;
+                         font-family: Consolas, "Courier New", monospace; font-size: .82rem; line-height: 1.45; resize: vertical; }
+    .tpl-cols textarea:focus { outline: none; border-color: #850c18; }
+    .tpl-prev-label { font-size: .78rem; font-weight: 600; color: #374151; margin: 0 0 4px; }
+    .tpl-help { font-size: .78rem; color: #6b7280; margin: 0 0 12px; }
+    .tpl-help code { background: #f3f4f6; padding: 1px 4px; border-radius: 4px; }
+    @media (max-width: 760px) { .tpl-cols { grid-template-columns: 1fr; } }
     .sig-img-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
     .sig-img-head .sig-tile-title { margin: 0; }
     @media (max-width: 760px) { .sig-grid, .sig-cols { grid-template-columns: 1fr; } }
@@ -271,7 +280,7 @@
       <div class="sig-img-head">
         <h4 class="sig-tile-title">Billede under "Ny mail"</h4>
         <span id="sigAdminBtns" style="display:none;gap:6px;">
-          <button class="btn-close sig-small" onclick="openSigTemplate()" title="Åbn tekstskabelonen i SharePoint">📄 Rediger skabelon</button>
+          <button class="btn-close sig-small" onclick="openSigTemplate()" title="Ret tekstskabelonen til signaturen">📄 Rediger skabelon</button>
           <button class="btn-close sig-small" onclick="openSigImgFolder()" title="Åbn SharePoint-mappen med signaturbilleder, så du kan uploade nye">📂 Åbn billedmappe</button>
         </span>
       </div>
@@ -294,6 +303,31 @@
       <span class="popup-result" id="sigResult"></span>
       <button class="btn-close" onclick="closeSigPopup()">Luk</button>
       <button class="btn-update" id="sigSaveBtn" onclick="saveSig()" disabled>Gem i Outlook</button>
+    </div>
+  </div>
+</div>
+
+<!-- Popup: Rediger skabelon til Outlook signatur -->
+<div class="popup-overlay" id="tplOverlay" style="z-index:9999;">
+  <div class="popup-box tpl-box">
+    <h3 class="popup-title">📄 Skabelon til Outlook signatur</h3>
+    <p class="tpl-help">Ret teksten og tryk Gem. Pladsholdere: <code>{navnlinje}</code> <code>{navn}</code> <code>{fornavn}</code> <code>{efternavn}</code>
+      <code>{afdeling}</code> <code>{telefonlinje}</code> <code>{tel}</code> <code>{mob}</code> <code>{mail}</code>.
+      Linjer med <code>#</code> er kommentarer. Forhåndsvisningen bruger dine egne oplysninger.</p>
+    <div class="tpl-cols">
+      <textarea id="tplText" spellcheck="false" oninput="renderTplPreview()"></textarea>
+      <div>
+        <p class="tpl-prev-label">Ny mail</p>
+        <div class="sig-preview" id="tplPrevNew"></div>
+        <p class="tpl-prev-label" style="margin-top:12px;">Svar</p>
+        <div class="sig-preview" id="tplPrevReply"></div>
+      </div>
+    </div>
+    <div class="popup-footer">
+      <span class="popup-result" id="tplResult"></span>
+      <button class="btn-close" onclick="openSigTemplateInSpo()" title="Åbn filen i SharePoint (kun visning)">Åbn i SharePoint</button>
+      <button class="btn-close" onclick="closeTplEditor()">Luk</button>
+      <button class="btn-update" id="tplSaveBtn" onclick="saveTplEditor()">Gem skabelon</button>
     </div>
   </div>
 </div>
@@ -2538,8 +2572,65 @@ const SIG_IMG_ROLES = ["portal_admin", "portal_hp_nyheder_redaktør"];
 function openSigImgFolder() {
   if (sigState.folderUrl) window.open(sigState.folderUrl, "_blank", "noopener");
 }
-function openSigTemplate() {
+function openSigTemplateInSpo() {
   window.open(sigState.templateUrl || sigState.folderUrl, "_blank", "noopener");
+}
+
+/* ---- Rediger skabelonen direkte her (gemmes i SharePoint-mappen) ---- */
+function openSigTemplate() {
+  sigEl("tplText").value = sigState.templateRaw || SIG_TEMPLATE_DEFAULT;
+  sigEl("tplResult").textContent = "";
+  sigEl("tplResult").className = "popup-result";
+  sigEl("tplSaveBtn").disabled = false;
+  sigEl("tplOverlay").classList.add("open");
+  renderTplPreview();
+}
+function closeTplEditor() { sigEl("tplOverlay").classList.remove("open"); }
+
+function renderTplPreview() {
+  const parsed = sigParseTemplate(sigEl("tplText").value);
+  const img = sigState.selectedImg ? sigImgUrl(sigState.selectedImg) : "";
+  const mail = sigColMail("local") || sigColMail("lely");
+  if (!parsed) {
+    sigEl("tplPrevNew").innerHTML = '<span style="color:#b45309;font-size:.8rem;">Mangler [Ny mail] og/eller [Svar]</span>';
+    sigEl("tplPrevReply").innerHTML = "";
+    return;
+  }
+  sigEl("tplPrevNew").innerHTML   = sigTextToHtml(sigApplyTemplate(parsed.nyMail || "", mail), img);
+  sigEl("tplPrevReply").innerHTML = sigTextToHtml(sigApplyTemplate(parsed.svar || "", mail), "");
+}
+
+async function saveTplEditor() {
+  const text = sigEl("tplText").value;
+  const parsed = sigParseTemplate(text);
+  const res = sigEl("tplResult");
+  if (!parsed || !parsed.nyMail || !parsed.svar) {
+    res.textContent = "Skabelonen skal have både [Ny mail] og [Svar].";
+    res.className = "popup-result err";
+    return;
+  }
+  sigEl("tplSaveBtn").disabled = true;
+  res.textContent = "Gemmer...";
+  res.className = "popup-result";
+  try {
+    const r = await fetch(SIG_FILES_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ template: text })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+    sigState.templateRaw = text;
+    sigState.template = parsed;
+    res.textContent = "✓ Skabelonen er gemt i SharePoint.";
+    res.className = "popup-result ok";
+    sigCheckDiff();
+  } catch (err) {
+    res.textContent = "Fejl: " + err.message;
+    res.className = "popup-result err";
+  } finally {
+    sigEl("tplSaveBtn").disabled = false;
+  }
 }
 
 function sigCanManageImages() {
@@ -2855,6 +2946,7 @@ async function loadSigImages() {
     if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
     list = Array.isArray(d.images) ? d.images : [];
     sigState.template    = d.template ? sigParseTemplate(d.template) : null;
+    sigState.templateRaw = d.template || "";
     sigState.folderUrl   = d.folderUrl || "";
     sigState.templateUrl = d.templateUrl || "";
     sigState.imgFromSpo  = true;
