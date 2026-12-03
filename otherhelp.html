@@ -180,6 +180,13 @@
 
 
       <div class="action-card">
+        <div class="card-icon">⌨️</div>
+        <h2>F1–F12 som standard (Uniconta)</h2>
+        <p>Virker F2 og de andre F-taster ikke i Uniconta uden at holde Fn nede? Sæt F1–F12 som standard på din Lenovo – samme indstilling som "Function key row" i Lenovo Vantage.</p>
+        <button class="btn-run" id="fnKeyBtn" onclick="openFnKeyPopup()">▶ Kør</button>
+      </div>
+
+      <div class="action-card">
         <div class="card-icon">📄</div>
         <h2>Fejlfind PDF Handler</h2>
         <p>Fejlsøg PDF-preview i Stifinder — især når første PDF på et netværksdrev vises forkert, men efterfølgende filer virker.</p>
@@ -372,6 +379,25 @@
       <span class="popup-result" id="pvResult"></span>
       <button class="btn-close" onclick="closeExcelPvPopup()">Luk</button>
       <button class="btn-update" id="pvUpdateBtn" onclick="applyExcelPvFix()" disabled>Opdater</button>
+    </div>
+  </div>
+</div>
+
+<!-- Popup: F1–F12 som standard -->
+<div class="popup-overlay" id="fnKeyOverlay">
+  <div class="popup-box" style="max-width:560px;">
+    <h2 class="popup-title">⌨️ F1–F12 som standard</h2>
+    <p class="popup-desc">Indstillingen ligger i Lenovos BIOS og er den samme, som Lenovo Vantage ændrer under <i>Input &amp; accessories → Function key row</i>. Den slår igennem efter en genstart.</p>
+    <table class="reg-table">
+      <tbody id="fnKeyTable">
+        <tr><td class="reg-name">Computer</td><td colspan="2"><span class="status-badge loading"><span class="spinner"></span> Tjekker...</span></td></tr>
+      </tbody>
+    </table>
+    <p class="popup-desc" style="margin-top:12px;">Hurtig løsning uden genstart: Tryk <b>Fn + Esc</b> for at låse Fn-tasten, så F1–F12 virker direkte. Lampen på Esc-tasten lyser, når låsen er slået til.</p>
+    <div class="popup-footer">
+      <span class="popup-result" id="fnKeyResult"></span>
+      <button class="btn-close" onclick="closeFnKeyPopup()">Luk</button>
+      <button class="btn-update" id="fnKeyApplyBtn" onclick="applyFnKey()" disabled>Sæt F1–F12 som standard</button>
     </div>
   </div>
 </div>
@@ -771,7 +797,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
 /* Direkte links: otherhelp.html#outlook-signatur eller otherhelp.html?vis=outlook-signatur */
 const DIRECT_LINKS = {
-  "outlook-signatur": () => openSigPopup()
+  "outlook-signatur": () => openSigPopup(),
+  "fn-taster": () => openFnKeyPopup()
 };
 
 /* Kopiér det direkte link til Outlook signatur-popuppen */
@@ -907,6 +934,132 @@ async function applyExcelPvFix() {
     btn.disabled = false;
   } finally {
     btn.textContent = "Opdater";
+  }
+}
+
+/* ---------- F1–F12 som standard (Lenovo BIOS via WMI) ---------- */
+let fnKeyTarget = null;   // { name, value } der skal sættes
+
+function fnEl(id) { return document.getElementById(id); }
+function fnResult(text, cls) { fnEl("fnKeyResult").textContent = text; fnEl("fnKeyResult").className = "popup-result" + (cls ? " " + cls : ""); }
+
+/* Lenovo-navne for "F1–F12 som primær funktion" (varierer lidt mellem modeller) */
+function fnPickSetting(list) {
+  const byName = re => list.find(x => re.test(x.name));
+  return byName(/^F1F12asPrimaryFunction$/i) || byName(/^FnKeyAsPrimary$/i) || byName(/F1.?F12.*Primary/i) || byName(/Fn.*Primary|Primary.*Fn/i) || null;
+}
+function fnOnValue(cur) {
+  // Samme skrivemåde som den nuværende værdi (Enable/Enabled)
+  return /ed$/i.test(String(cur || "")) ? "Enabled" : "Enable";
+}
+
+async function openFnKeyPopup() {
+  fnEl("fnKeyOverlay").classList.add("open");
+  fnResult("", "");
+  fnEl("fnKeyApplyBtn").disabled = true;
+  await checkFnKey();
+}
+function closeFnKeyPopup() { fnEl("fnKeyOverlay").classList.remove("open"); }
+document.getElementById("fnKeyOverlay").addEventListener("click", function (e) { if (e.target === this) closeFnKeyPopup(); });
+
+async function checkFnKey() {
+  const tbody = fnEl("fnKeyTable");
+  tbody.innerHTML = '<tr><td class="reg-name">Computer</td><td colspan="2"><span class="status-badge loading"><span class="spinner"></span> Tjekker...</span></td></tr>';
+  fnKeyTarget = null;
+  const script = String.raw`
+try {
+$ErrorActionPreference='Stop'
+$cs=Get-CimInstance Win32_ComputerSystem
+$man=[string]$cs.Manufacturer
+$ver=''
+try { $ver=[string](Get-CimInstance Win32_ComputerSystemProduct).Version } catch {}
+$list=@()
+$wmiErr=''
+if($man -match 'LENOVO'){
+  try {
+    foreach($b in (Get-WmiObject -Namespace root\wmi -Class Lenovo_BiosSetting)){
+      if(-not $b.CurrentSetting){ continue }
+      $p=(($b.CurrentSetting -split ';')[0]) -split ',',2
+      if($p[0] -match 'F1|Fn|Function|HotKey'){ $list+=[pscustomobject]@{ name=$p[0]; value=$p[1] } }
+    }
+  } catch { $wmiErr=$_.Exception.Message }
+}
+$json=ConvertTo-Json @{ man=$man; model=[string]$cs.Model; ver=$ver; settings=@($list); wmiErr=$wmiErr } -Depth 3 -Compress
+Write-Output ('JSON:'+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)))
+} catch { Write-Output ('ERROR: '+$_.Exception.Message) }
+`.trim();
+
+  try {
+    const data = await runPsKbd(script);
+    const output = (data.output || "").trim();
+    if (!output.startsWith("JSON:")) throw new Error(output || data.error || data.stderr || "Uventet svar");
+    const j = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(output.slice(5)), c => c.charCodeAt(0))));
+    const list = Array.isArray(j.settings) ? j.settings : (j.settings ? [j.settings] : []);
+    const pc = [j.man, j.ver || j.model].filter(Boolean).join(" ");
+    let rows = `<tr><td class="reg-name">Computer</td><td colspan="2">${escHtml(pc)}</td></tr>`;
+
+    if (!/lenovo/i.test(j.man || "")) {
+      tbody.innerHTML = rows;
+      fnResult("Det er ikke en Lenovo – brug Fn + Esc, eller kontakt IT.", "err");
+      return;
+    }
+    const s = fnPickSetting(list);
+    if (!s) {
+      tbody.innerHTML = rows + `<tr><td class="reg-name">Indstilling</td><td colspan="2"><span class="status-badge missing">⚠ Ikke fundet</span></td></tr>`;
+      fnResult(j.wmiErr ? "Kunne ikke læse BIOS: " + j.wmiErr : "Denne model har ikke indstillingen i BIOS – brug Fn + Esc.", "err");
+      console.log("Fn-relaterede BIOS-indstillinger:", list);
+      return;
+    }
+    const on = /^enabled?$/i.test(s.value);
+    rows += `<tr><td class="reg-name">${escHtml(s.name)}</td><td>${escHtml(s.value)}</td><td>${on
+      ? '<span class="status-badge ok">✓ F1–F12 er standard</span>'
+      : '<span class="status-badge missing">⚠ Fn-funktioner er standard</span>'}</td></tr>`;
+    tbody.innerHTML = rows;
+    if (on) { fnResult("F1–F12 er allerede sat som standard. Virker det ikke, så genstart computeren.", "ok"); return; }
+    fnKeyTarget = { name: s.name, value: fnOnValue(s.value) };
+    fnEl("fnKeyApplyBtn").disabled = false;
+  } catch (err) {
+    tbody.innerHTML = '<tr><td class="reg-name">Computer</td><td colspan="2"><span class="status-badge error">Agent ikke fundet</span></td></tr>';
+    fnResult(err instanceof TypeError ? "Kunne ikke forbinde til IT Support Agent." : "Fejl: " + err.message, "err");
+  }
+}
+
+async function applyFnKey() {
+  if (!fnKeyTarget) return;
+  const safe = v => /^[A-Za-z0-9 _-]+$/.test(v);
+  if (!safe(fnKeyTarget.name) || !safe(fnKeyTarget.value)) { fnResult("Ugyldig indstilling.", "err"); return; }
+  const btn = fnEl("fnKeyApplyBtn");
+  btn.disabled = true;
+  btn.textContent = "Gemmer i BIOS...";
+  fnResult("", "");
+  const script = String.raw`
+try {
+$ErrorActionPreference='Stop'
+$r=(Get-WmiObject -Namespace root\wmi -Class Lenovo_SetBiosSetting).SetBiosSetting('${fnKeyTarget.name},${fnKeyTarget.value}').return
+if($r -ne 'Success'){ Write-Output ('ERROR: SetBiosSetting '+$r); return }
+$r2=(Get-WmiObject -Namespace root\wmi -Class Lenovo_SaveBiosSettings).SaveBiosSettings().return
+if($r2 -ne 'Success'){ Write-Output ('ERROR: SaveBiosSettings '+$r2); return }
+Write-Output 'OK'
+} catch { Write-Output ('ERROR: '+$_.Exception.Message) }
+`.trim();
+  try {
+    const data = await runPsKbd(script);
+    const output = (data.output || "").trim();
+    if (output !== "OK") {
+      const msg = /access denied/i.test(output)
+        ? "BIOS er beskyttet med adgangskode – kontakt IT."
+        : (output || data.error || "Ukendt fejl");
+      throw new Error(msg);
+    }
+    fnResult("✓ F1–F12 er sat som standard. Genstart computeren, så det slår igennem.", "ok");
+    try { if (window.ITTrack) window.ITTrack("F1-F12 som standard: sat", `${fnKeyTarget.name}=${fnKeyTarget.value}`); } catch {}
+    fnKeyTarget = null;
+  } catch (err) {
+    fnResult("Fejl: " + err.message, "err");
+    try { if (window.ITTrack) window.ITTrack("F1-F12 som standard: fejl", String(err.message).slice(0, 200)); } catch {}
+    btn.disabled = false;
+  } finally {
+    btn.textContent = "Sæt F1–F12 som standard";
   }
 }
 
