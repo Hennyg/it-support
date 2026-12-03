@@ -2772,7 +2772,8 @@ function sigLoadEntraIntoStam() {
   sigEl("sigLast").value  = e.surname || "";
   sigEl("sigDept").value  = e.department || e.jobTitle || "";
   sigEl("sigTel").value   = SIG_DEFAULT_TEL;
-  sigEl("sigMob").value   = sigFormatPhone(e.mobilePhone);
+  // Mob = Business phone i Entra ID (falder tilbage til Mobile phone, hvis den er tom)
+  sigEl("sigMob").value   = sigFormatPhone(e.businessPhone || e.mobilePhone);
 }
 
 /* Mailkonto pr. kolonne: Outlook-kontoen hvis den findes, ellers Entra ID / fornavn.efternavn */
