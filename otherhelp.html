@@ -249,8 +249,8 @@
     <div class="sig-tile">
       <h4 class="sig-tile-title">Signaturer</h4>
       <div class="sig-diff" id="sigDiff">
-        <span id="sigDiffText">Dine signaturer afviger fra firmaets skabelon.</span>
-        <button class="btn-reset-tpl" onclick="sigResetAll()">↻ Nulstil til skabelon</button>
+        <span id="sigDiffText">Dine signaturer afviger fra Lely standard.</span>
+        <button class="btn-reset-tpl" onclick="sigResetAll()">↻ Nulstil til Lely standard</button>
       </div>
       <div class="sig-cols">
         <div class="sig-col">
@@ -2681,7 +2681,7 @@ function sigCheckDiff() {
   });
   const reasons = sigDiffers();
   if (reasons.length) {
-    sigEl("sigDiffText").innerHTML = `<b>Din signatur afviger fra firmaets skabelon</b> – ${escHtml(reasons.join(", "))}.`;
+    sigEl("sigDiffText").innerHTML = `<b>Din signatur afviger fra Lely standard</b> – ${escHtml(reasons.join(", "))}.`;
     box.classList.add("show");
   } else if (missing) {
     sigEl("sigDiffText").innerHTML = "<b>Du har ikke firmaets signatur i Outlook endnu.</b> Den er udfyldt herunder – tryk Gem i Outlook.";
